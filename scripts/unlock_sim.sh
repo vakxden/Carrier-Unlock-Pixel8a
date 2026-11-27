@@ -1,36 +1,25 @@
-#!/bin/bash
+#!/usr/bin/env bash
 
 set -o pipefail
 
-# The adb command is required
-if ! command -v adb >/dev/null 2>&1; then
-  echo "Error: 'adb' not found in PATH. Install Android platform-tools and set ADB env variable." >&2
-  exit 1
-fi
+BASE_DIR="$(cd "$(dirname "$0")/.." >/dev/null 2>&1 && pwd)"
+export BASE_DIR
 
-# The xmlstarlet command is required for safe XML edits
-if ! command -v xmlstarlet >/dev/null 2>&1; then
-  err "xmlstarlet is required but not found. Install xmlstarlet and retry."
-  exit 1
-fi
+# shellcheck source=scripts/lib/common.sh
+source "${BASE_DIR}/scripts/lib/common.sh"
 
-ADB=${ADB:-adb}
-BASE_DIR="$(cd "$(dirname "$0")"/.. >/dev/null 2>&1 && pwd)"
-LOG=${LOG:-${BASE_DIR}/${0}.log}
-KSUD="/data/local/tmp/ksud-pixel"
+require_cmd "$ADB" "Install Android platform-tools and set ADB env variable."
+require_cmd xmlstarlet "Install xmlstarlet and retry."
+
+KSUD="${KSUD_REMOTE}"
 PACKAGE="com.google.android.apps.work.oobconfig"
 REMOTE_TMP="/data/local/tmp/oobconfig-fix"
 
-log() { printf '[%s] %s\n' "$(date +%H:%M:%S.%N)" "$*" >&2; }
-err() { printf "ERROR: %s\n" "$*" >&2; }
-warn() { printf "WARNING: %s\n" "$*" >&2; }
-
-# Redirect the whole script's output to log file
-exec > >(tee -a "$LOG") 2>&1
+init_log "unlock_sim"
 
 # Log the device details
-DEVICE="$($ADB shell getprop ro.product.device 2>/dev/null | tr -d '\r')"
-BUILD="$($ADB shell getprop ro.build.display.id 2>/dev/null | tr -d '\r')"
+DEVICE="$(get_device_codename)"
+BUILD="$(get_device_build)"
 log "Device: ${DEVICE}; Build: ${BUILD}"
 
 # Verify KernelSU root via ksud
@@ -45,7 +34,7 @@ if ! grep -q "uid=0(root)" <<<"$ROOT_ID"; then
   exit 1
 fi
 
-# Verivy package installed
+# Verify package installed
 USER_ID=0
 INSTALLED="$($ADB shell "pm list packages --user ${USER_ID} ${PACKAGE}" 2>/dev/null || true)"
 if ! grep -q "package:${PACKAGE}" <<<"$INSTALLED"; then
@@ -78,7 +67,7 @@ echo Done.
 echo Disabling data...
 svc data disable
 echo Done.
-echo Stoping ${PACKAGE}...
+echo Stopping ${PACKAGE}...
 am force-stop ${PACKAGE} || true
 echo Done.
 echo Making backups...
@@ -161,21 +150,19 @@ fi
 log "Terminating ${PACKAGE} package (if it is currently running)..."
 $ADB shell "$KSUD debug su" <<EOF || true
 set -eu
-pid=
-pidof ${PACKAGE} >/dev/null 2>&1 && pid=
-pidof ${PACKAGE} || true
-echo Found PID: \<\$pid\>.
+pid=\$(pidof ${PACKAGE} 2>/dev/null || true)
+echo "Found PID: <\$pid>."
 [ -z "\$pid" ] || kill -9 \$pid
 EOF
 
 log "Clearing modem rules..."
-RULES_BEFORE=$(${BASE_DIR}/tools/parse_carrier_lock.sh)
+RULES_BEFORE=$("${BASE_DIR}/tools/parse_carrier_lock.sh")
 log "Modem rules before:"
 log "${RULES_BEFORE}"
 
 $ADB shell "$KSUD debug su" <<EOF || true
 set -eu
-echo Calling \<service call phone 151\> with some params...
+echo "Calling <service call phone 151> with some params..."
 service call phone 151 i32 1 i32 0 i32 0 i32 1 i32 0 i32 1 i32 0 i32 0 i32 0
 echo Done.
 EOF
@@ -225,38 +212,14 @@ else
   log "The package state was replaced."
 fi
 
-RULES_AFTER=$(${BASE_DIR}/tools/parse_carrier_lock.sh)
+RULES_AFTER=$("${BASE_DIR}/tools/parse_carrier_lock.sh")
 log "Modem rules after:"
 log "${RULES_AFTER}"
 
-# Reboot the device because PackageManager still has the old insalled state in memory
-log "Rebooting smartphone..."
-"$ADB" reboot
+# Reboot the device because PackageManager still has the old installed state in memory
+reboot_and_wait || exit 1
 
-# Wait for the device to go down
-down=0
-for i in {1..30}; do
-  if ! "$ADB" get-state >/dev/null 2>&1; then down=1; break; fi
-  sleep 1
-done
-[ "$down" = 1 ] || { log "Device did not go down after reboot. Exit script."; exit 1; }
-log "Device is down, waiting for boot..."
-
-# Wait for the device to come back and finish booting
-ok=0
-for i in {1..120}; do
-  sleep 2
-  b=$("$ADB" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
-  a=$("$ADB" shell getprop init.svc.bootanim 2>/dev/null | tr -d '\r' || true)
-  if [ "$b" = "1" ] && [ "$a" = "stopped" ]; then ok=1; log "Reboot completed."; break; fi
-done
-[ "$ok" = 1 ] || { log "BOOT TIMEOUT. Exit script."; exit 1; }
-
-log "Waiting 5s for the UI to settle..."
-sleep 5
-log "Done."
-
-RULES_AFTER=$(${BASE_DIR}/tools/parse_carrier_lock.sh)
+RULES_AFTER=$("${BASE_DIR}/tools/parse_carrier_lock.sh")
 log "Modem rules after reboot:"
 log "${RULES_AFTER}"
 

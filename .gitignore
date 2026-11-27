@@ -1,4 +1,5 @@
-# logs and temporary
+# logs and temporary files
+logs/
 *.log
 *.bak
 *patched.ko
