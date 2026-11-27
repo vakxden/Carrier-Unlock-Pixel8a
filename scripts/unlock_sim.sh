@@ -170,6 +170,17 @@ log "Modem rules cleared."
 
 sleep 3
 
+# Toggle airplane mode so the modem flushes the cleared rules to NVRAM before reboot
+log "Toggling airplane mode (15s) to persist modem rules to NVRAM..."
+$ADB shell "$KSUD debug su" <<EOF || true
+set -eu
+cmd connectivity airplane-mode enable
+sleep 15
+cmd connectivity airplane-mode disable
+sleep 5
+EOF
+log "Airplane mode cycle completed."
+
 log "Replacing the package state..."
 set +e
 TRANSACTION_OUTPUT=$($ADB shell "$KSUD debug su" <<EOF || true
@@ -191,6 +202,9 @@ mv -f "\$new_reserve" '${RESERVE}'
 echo Done.
 echo Deleting ${REMOTE_TMP}...
 rm -rf '${REMOTE_TMP}'
+echo Done.
+echo Preparing ${REMOTE_DIR} for post-reboot cleanup...
+chown shell:shell '${REMOTE_DIR}/insmod.out' 2>/dev/null || true
 echo Done.
 echo Syncing...
 sync
@@ -219,9 +233,13 @@ log "${RULES_AFTER}"
 # Reboot the device because PackageManager still has the old installed state in memory
 reboot_and_wait || exit 1
 
+log "Cleaning up temporary root artifacts in ${REMOTE_DIR}..."
+"$ADB" shell "rm -rf ${REMOTE_DIR}/*" || warn "Failed to clean ${REMOTE_DIR}"
+
 RULES_AFTER=$("${BASE_DIR}/tools/parse_carrier_lock.sh")
 log "Modem rules after reboot:"
 log "${RULES_AFTER}"
 
+log "Note: For Play Integrity (MEETS_DEVICE/STRONG_INTEGRITY), disable USB/Wireless Debugging and clear Google Play Store storage."
 log "Script finished its work."
 exit 0
